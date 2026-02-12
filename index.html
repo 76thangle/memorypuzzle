@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#2563eb">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memory Card Ultimate</title>
+
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+    font-family:Arial, sans-serif;
+    background:linear-gradient(135deg,#1e293b,#2563eb);
+    color:white;
+    text-align:center;
+    height:100vh;
+    overflow:hidden;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    touch-action: manipulation;
+}
+
+.screen{display:none;width:100%;max-width:520px;padding:10px}
+.active{display:block}
+
+button{
+    padding:8px 14px;
+    margin:6px;
+    border:none;
+    border-radius:10px;
+    cursor:pointer;
+    background:#22d3ee;
+    font-weight:bold;
+}
+
+.game-board{
+    display:grid;
+    gap:5px;
+    justify-content:center;
+    margin-top:10px;
+}
+
+.card{
+    background:#475569;
+    border-radius:10px;
+    perspective:1000px;
+    cursor:pointer;
+}
+.card-inner{
+    width:100%;height:100%;
+    position:relative;
+    transition:transform .4s cubic-bezier(.4,2,.3,1);
+    transform-style:preserve-3d;
+}
+.card.flip .card-inner{transform:rotateY(180deg)}
+
+.card-front,.card-back{
+    position:absolute;width:100%;height:100%;
+    border-radius:10px;
+    backface-visibility:hidden;
+}
+.card-front{background:#64748b}
+.card-back{
+    transform:rotateY(180deg);
+    background:white;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    font-size:clamp(26px,6vw,42px);
+}
+
+#fireworks{
+    position:fixed;
+    inset:0;
+    pointer-events:none;
+}
+</style>
+</head>
+<body>
+
+<canvas id="fireworks"></canvas>
+
+<div id="mainMenu" class="screen active">
+    <h1>🧠 Memory Card</h1>
+    <button onclick="showDifficulty()">New Game</button>
+    <button onclick="showTopScreen()">View Top 3</button>
+<br><br><br>
+<h3>&copy Lê Thắng</h3>
+<br>
+<h4>Email: lethang67@gmail.com</h4>
+</div>
+
+<div id="topScreen" class="screen">
+    <h2>🏆 Top 3 Best Times</h2>
+    <div id="topContent"></div>
+    <button onclick="showScreen('mainMenu')">⬅ Back</button>
+</div>
+
+<div id="difficultyMenu" class="screen">
+    <h2>Chọn độ khó</h2>
+    <button onclick="startGame(4)">Easy 4x4</button>
+    <button onclick="startGame(6)">Medium 6x6</button>
+    <button onclick="startGame(8)">Hard 8x8</button>
+    <br><button onclick="showScreen('mainMenu')">⬅ Back</button>
+</div>
+
+<div id="gameScreen" class="screen">
+    <h2 id="difficultyText"></h2>
+    ⏱ <span id="timer">0</span>s
+    <div id="bestTimes"></div>
+    <div id="gameBoard" class="game-board"></div>
+    <button onclick="showScreen('mainMenu')">Menu</button>
+</div>
+
+<script>
+
+/* AUDIO */
+let audioCtx;
+function initAudio(){
+    if(!audioCtx){
+        audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+    }
+}
+
+function playTone(freq,duration=0.1,type="sine"){
+    if(!audioCtx)return;
+    const osc=audioCtx.createOscillator();
+    const gain=audioCtx.createGain();
+    osc.type=type;
+    osc.frequency.value=freq;
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    gain.gain.setValueAtTime(0.2,audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+duration);
+    osc.stop(audioCtx.currentTime+duration);
+}
+
+function soundFlip(){playTone(500,0.08)}
+function soundMatch(){playTone(900,0.15)}
+function soundWrong(){playTone(180,0.2,"square")}
+function soundWin(){
+    [500,700,900,1100].forEach((f,i)=>
+        setTimeout(()=>playTone(f,0.15),i*150)
+    );
+}
+
+/* GAME */
+const emojiPool=[
+"🍎","🍌","🍇","🍉","🍓","🍒","🥝","🍍",
+"🐶","🐱","🐭","🐰","🦊","🐼","🐸","🐵",
+"🌸","🌼","🌻","🌷","🌹","🌺","🌵","🌴",
+"🍀","🌾","🌿","🐷","🐮","🐔","🐧","🐢"
+];
+
+let boardSize=4, first=null, second=null, lock=false;
+let matched=0, timer=0, interval=null;
+
+const board=document.getElementById("gameBoard");
+const timerDisplay=document.getElementById("timer");
+
+/* SMART SCREEN */
+function pushState(screen){
+    history.pushState({screen:screen}, "");
+}
+
+function showScreen(id){
+    document.querySelectorAll(".screen").forEach(s=>s.classList.remove("active"));
+    document.getElementById(id).classList.add("active");
+    pushState(id);
+}
+
+window.addEventListener("popstate", function(){
+    const activeScreen=document.querySelector(".screen.active").id;
+
+    if(activeScreen==="gameScreen" || activeScreen==="difficultyMenu" || activeScreen==="topScreen"){
+        clearInterval(interval);
+        showScreen("mainMenu");
+    } else {
+        window.close();
+    }
+});
+
+/* SHUFFLE */
+function shuffle(array){
+    for(let i=array.length-1;i>0;i--){
+        const j=Math.floor(Math.random()*(i+1));
+        [array[i],array[j]]=[array[j],array[i]];
+    }
+    return array;
+}
+
+function calculateCardSize(size){
+    const maxW=Math.min(window.innerWidth,520)-20;
+    const maxH=window.innerHeight-180;
+    const gap=5*(size-1);
+    return Math.floor(Math.min((maxW-gap)/size,(maxH-gap)/size));
+}
+
+function showDifficulty(){showScreen("difficultyMenu")}
+
+function startGame(size){
+    boardSize=size;
+    matched=0;
+    timer=0;
+    timerDisplay.textContent=0;
+
+    document.getElementById("difficultyText").textContent=
+        size===4?"Easy":size===6?"Medium":"Hard";
+
+    const total=size*size;
+    const selected=emojiPool.slice(0,total/2);
+    const cards=shuffle([...selected,...selected]);
+
+    board.innerHTML="";
+    const cardSize=calculateCardSize(size);
+    board.style.gridTemplateColumns=`repeat(${size},${cardSize}px)`;
+    board.style.gridAutoRows=`${cardSize}px`;
+
+    clearInterval(interval);
+    setTimeout(()=>{
+        interval=setInterval(()=>{
+            timer++;
+            timerDisplay.textContent=timer;
+        },1000);
+    },500);
+
+    cards.forEach(symbol=>{
+        const card=document.createElement("div");
+        card.className="card";
+        card.dataset.symbol=symbol;
+        card.innerHTML=`
+        <div class="card-inner">
+            <div class="card-front"></div>
+            <div class="card-back">${symbol}</div>
+        </div>`;
+        card.onclick=flipCard;
+        board.appendChild(card);
+    });
+
+    updateBestDisplay();
+    showScreen("gameScreen");
+}
+
+function flipCard(){
+    initAudio();
+    if(lock||this.classList.contains("flip"))return;
+    soundFlip();
+    this.classList.add("flip");
+    if(!first){first=this;return;}
+    second=this;
+    checkMatch();
+}
+
+function checkMatch(){
+    if(first.dataset.symbol===second.dataset.symbol){
+        soundMatch();
+        matched++;
+        if(matched===boardSize*boardSize/2){
+            clearInterval(interval);
+            winGame();
+        }
+        reset();
+    }else{
+        soundWrong();
+        lock=true;
+        setTimeout(()=>{
+            first.classList.remove("flip");
+            second.classList.remove("flip");
+            reset();
+        },500);
+    }
+}
+function reset(){[first,second]=[null,null];lock=false}
+
+/* FIREWORK */
+const canvas=document.getElementById("fireworks");
+const ctx=canvas.getContext("2d");
+canvas.width=window.innerWidth;
+canvas.height=window.innerHeight;
+
+let particles=[];
+function createFirework(){
+    const x=Math.random()*canvas.width;
+    const y=Math.random()*canvas.height/2;
+    for(let i=0;i<50;i++){
+        particles.push({
+            x,y,
+            angle:Math.random()*2*Math.PI,
+            speed:Math.random()*4+2,
+            life:100,
+            color:`hsl(${Math.random()*360},100%,60%)`
+        });
+    }
+}
+
+function animateFireworks(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    for(let i=particles.length-1;i>=0;i--){
+        const p=particles[i];
+        p.x+=Math.cos(p.angle)*p.speed;
+        p.y+=Math.sin(p.angle)*p.speed;
+        p.life--;
+        ctx.fillStyle=p.color;
+        ctx.fillRect(p.x,p.y,3,3);
+        if(p.life<=0)particles.splice(i,1);
+    }
+    requestAnimationFrame(animateFireworks);
+}
+animateFireworks();
+
+function winGame(){
+    saveBestTime(timer);
+    soundWin();
+    for(let i=0;i<6;i++)
+        setTimeout(createFirework,i*400);
+
+    setTimeout(()=>{
+        alert("🎉 Congratulations!\nYour time: "+timer+" seconds");
+        showScreen("mainMenu");
+    },3000);
+}
+
+/* TOP 3 */
+function saveBestTime(time){
+    const key="best_"+boardSize;
+    let list=JSON.parse(localStorage.getItem(key))||[];
+    list.push(time);
+    list.sort((a,b)=>a-b);
+    list=list.slice(0,3);
+    localStorage.setItem(key,JSON.stringify(list));
+}
+
+function updateBestDisplay(){
+    const key="best_"+boardSize;
+    let list=JSON.parse(localStorage.getItem(key))||[];
+    document.getElementById("bestTimes").innerHTML=
+        "<p>🏆 Top 3: "+(list.length?list.join("s, ")+"s":"--")+"</p>";
+}
+
+function showTopScreen(){
+    let html="";
+    [4,6,8].forEach(size=>{
+        let list=JSON.parse(localStorage.getItem("best_"+size))||[];
+        let name=size===4?"Easy":size===6?"Medium":"Hard";
+        html+=`<p><b>${name}:</b> ${list.length?list.join("s, ")+"s":"--"}</p>`;
+    });
+    document.getElementById("topContent").innerHTML=html;
+    showScreen("topScreen");
+}
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js");
+}
+
+</script>
+</body>
+</html>
